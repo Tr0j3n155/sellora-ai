@@ -1,0 +1,925 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Identity & access ───────────────────────────────────────────────────────
+
+model User {
+  id             String   @id @default(cuid())
+  email          String   @unique
+  name           String
+  passwordHash   String
+  avatarColor    String   @default("#8b5cf6")
+  jobTitle       String?
+  emailVerified  Boolean  @default(false)
+  timezone       String   @default("Asia/Dubai")
+  language       String   @default("en")
+  notifyPrefs    Json
+  twoFactorEnabled Boolean @default(false)
+  twoFactorSecret  String?
+  recoveryCodes    Json
+  verificationCode     String?
+  verificationExpires  DateTime?
+  resetToken           String?
+  resetExpires         DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  sessions       Session[]
+  memberships    Membership[]
+  loginEvents    LoginEvent[]
+  invited        Invitation[]  @relation("InvitedBy")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  userId       String
+  tokenHash    String   @unique
+  device       String
+  browser      String
+  ip           String   @default("")
+  location     String   @default("")
+  createdAt    DateTime @default(now())
+  lastActiveAt DateTime @default(now())
+  expiresAt    DateTime
+  revoked      Boolean  @default(false)
+  activeWorkspaceId String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model LoginEvent {
+  id       String   @id @default(cuid())
+  userId   String
+  time     DateTime @default(now())
+  device   String
+  ip       String
+  location String
+  result   String // success | failed | logout | revoked
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ─── Tenancy ─────────────────────────────────────────────────────────────────
+
+model Workspace {
+  id           String   @id @default(cuid())
+  name         String
+  businessName String
+  industry     String   @default("")
+  country      String   @default("")
+  currency     String   @default("AED")
+  timezone     String   @default("Asia/Dubai")
+  website      String   @default("")
+  description  String   @default("")
+  brandColor   String   @default("#8b5cf6")
+  ownerId      String
+  createdAt    DateTime @default(now())
+
+  memberships   Membership[]
+  invitations   Invitation[]
+  customRoles   Role[]
+  subscription  Subscription?
+  apiKeys       ApiKey[]
+  profile       BusinessProfile?
+  aiConfig      AiWorkspaceConfig?
+  accounts      SocialAccount[]
+  accountGroups AccountGroup[]
+  products      Product[]
+  variants      ProductVariant[]
+  warehouses    Warehouse[]
+  inventory     InventoryRecord[]
+  content       ContentItem[]
+  images        GeneratedImage[]
+  customers     Customer[]
+  conversations Conversation[]
+  comments      CommentItem[]
+  orders        Order[]
+  sequences     FollowUpSequence[]
+  enrollments   FollowUpEnrollment[]
+  campaigns     AdCampaign[]
+  approvals     Approval[]
+  aiTasks       AiTask[]
+  activities    AiActivity[]
+  insights      Insight[]
+  metricDays    MetricDay[]
+  notifications Notification[]
+  media         MediaAsset[]
+  mediaFolders  MediaFolder[]
+  weeklyPlans   WeeklyPlan[]
+
+}
+
+model Membership {
+  id            String   @id @default(cuid())
+  userId        String
+  workspaceId   String
+  roleId        String // preset id or Role.id
+  status        String   @default("active") // active | suspended
+  assignedOnly  Boolean  @default(false)
+  invitedBy     String?
+  joinedAt      DateTime @default(now())
+  lastActiveAt  DateTime @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId])
+  @@index([workspaceId])
+}
+
+model Role {
+  id          String @id @default(cuid())
+  workspaceId String
+  name        String
+  description String @default("")
+  permissions Json   // string[]
+  preset      Boolean @default(false)
+  system      Boolean @default(false)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model Invitation {
+  id          String   @id @default(cuid())
+  workspaceId String
+  email       String
+  name        String
+  roleId      String
+  status      String   @default("pending") // pending | accepted | expired | revoked
+  invitedById String
+  invitedAt   DateTime @default(now())
+  expiresAt   DateTime
+  token       String   @unique
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invitedBy User      @relation("InvitedBy", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model AuditEvent {
+  id          String   @id @default(cuid())
+  workspaceId String   @default("global")
+  actorId     String
+  actorName   String
+  actorType   String   @default("user") // user | ai
+  aiAgent     String?
+  category    String
+  action      String
+  resource    String
+  detail      String?
+  ip          String?
+  device      String?
+  timestamp   DateTime @default(now())
+  result      String   @default("success") // success | denied | failure
+  // no FK: audit rows must survive workspace deletion (immutable trail)
+
+  @@index([workspaceId, timestamp])
+}
+
+model Subscription {
+  workspaceId   String   @id
+  plan          String   @default("starter")
+  status        String   @default("trialing") // active | trialing | past_due
+  currency      String   @default("AED")
+  renewalDate   DateTime
+  paymentMethod Json?
+  usage         Json
+  invoices      Json
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+model ApiKey {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String
+  prefix      String
+  keyHash     String   @unique
+  scopes      Json
+  createdById String
+  createdAt   DateTime @default(now())
+  lastUsedAt  DateTime?
+  revoked     Boolean  @default(false)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+// ─── Workspace-scoped settings ───────────────────────────────────────────────
+
+model BusinessProfile {
+  workspaceId    String @id
+  name           String
+  description    String @default("")
+  industry       String @default("")
+  targetAudience String @default("")
+  location       String @default("")
+  brandVoice     String @default("")
+  brandColors    Json
+  website        String @default("")
+  email          String @default("")
+  phone          String @default("")
+  goals          Json
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+model AiWorkspaceConfig {
+  workspaceId            String @id
+  autonomy               String @default("approve_first")
+  creativity             Float  @default(0.7)
+  approvalPublish        Boolean @default(true)
+  approvalBulkMessages   Boolean @default(true)
+  approvalAds            Boolean @default(true)
+  approvalDiscounts      Boolean @default(true)
+  approvalSensitive      Boolean @default(true)
+  workingHours           String @default("09:00–21:00 GST")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+// ─── Social accounts ─────────────────────────────────────────────────────────
+
+model SocialAccount {
+  id              String   @id @default(cuid())
+  workspaceId     String
+  platform        String
+  accountName     String
+  handle          String
+  status          String   @default("connected") // connected | disconnected | expiring | error
+  permissions     Json
+  lastSync        DateTime?
+  followers       Int      @default(0)
+  connectedAt     DateTime?
+  adapter         String   @default("mock-adapter")
+  avatarColor     String?
+  groupId         String?
+  isDefault       Boolean  @default(false)
+  disabled        Boolean  @default(false)
+  contentPublished Int     @default(0)
+  messagesCount   Int      @default(0)
+  leadsCount      Int      @default(0)
+  revenue         Float    @default(0)
+  // ─── Real platform connection (encrypted, never serialized to the client) ──
+  externalId      String?  // platform-side account/page/WABA id
+  wabaId          String?  // WhatsApp Business Account id (for conversation analytics; the phone-number connection alone cannot query it)
+  connectionMode  String   @default("sandbox") // sandbox | live
+  accessTokenEnc  String?  // AES-256-GCM ciphertext (src/server/social/crypto.ts)
+  refreshTokenEnc String?  // AES-256-GCM ciphertext
+  tokenType       String?  // bearer
+  scopes          Json?    // granted OAuth scopes
+  tokenExpiresAt  DateTime?
+  tokenUpdatedAt  DateTime?
+  pkceVerifierEnc String?  // X OAuth 2.0 PKCE verifier (kept until exchange completes)
+  healthStatus    String   @default("unknown") // unknown | healthy | degraded | invalid
+  healthDetail    String?  // human-readable last health result (no secrets)
+  lastHealthCheck DateTime?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  destinations ContentDestination[]
+
+  @@unique([workspaceId, platform, externalId])
+  @@index([workspaceId])
+  @@index([workspaceId, platform])
+  @@index([platform, externalId])
+}
+
+model AccountGroup {
+  id          String @id @default(cuid())
+  workspaceId String
+  name        String
+  color       String @default("#8b5cf6")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+// ─── Cross-platform publishing (one row per content × destination account) ───
+
+model ContentDestination {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  contentId      String
+  accountId      String
+  platform       String
+  status         String    @default("pending") // pending | publishing | published | failed | unsupported | skipped
+  payload        Json?     // per-platform customized copy (caption/hashtags/format)
+  providerPostId String?   // platform-side post/container id
+  permalink      String?
+  error          Json?     // { code, message, retryable, rateLimited }
+  mode           String    @default("sandbox") // sandbox | live — honest provenance of the result
+  attempts       Int       @default(0)
+  scheduledAt    DateTime?
+  publishedAt    DateTime?
+  lastAttemptAt  DateTime?
+  createdAt      DateTime  @default(now())
+
+  content  ContentItem   @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  account  SocialAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([contentId, accountId])
+  @@index([workspaceId])
+  @@index([contentId])
+  @@index([accountId, status])
+}
+
+// ─── Inbound webhook audit & idempotency (dedup by platform event id) ────────
+
+model WebhookEvent {
+  id              String    @id @default(cuid())
+  platform        String
+  externalEventId String?   // platform-side dedup key (message id / event id / entry id)
+  signatureValid  Boolean   @default(false)
+  verified        Boolean   @default(false) // signature scheme verified with configured secret
+  sandbox         Boolean   @default(false)
+  kind            String?   // normalized kind after parsing
+  workspaceId     String?   // resolved via external account id — never trusted from body
+  accountId       String?   // matched SocialAccount
+  payload         Json?     // sanitized event summary (no tokens/secrets)
+  status          String    @default("received") // received | processed | duplicate | rejected | failed
+  error           String?
+  receivedAt      DateTime  @default(now())
+  processedAt     DateTime?
+
+  @@unique([platform, externalEventId])
+  @@index([platform, receivedAt])
+  @@index([workspaceId, receivedAt])
+}
+
+// ─── Catalog, stock & orders ─────────────────────────────────────────────────
+
+model Product {
+  id              String   @id @default(cuid())
+  workspaceId     String
+  name            String
+  category        String
+  description     String   @default("")
+  price           Float
+  compareAtPrice  Float?
+  palette         Json
+  motif           String   @default("✦")
+  features        Json
+  benefits        Json
+  inventory       Int      @default(0)
+  productUrl      String   @default("")
+  purchaseUrl     String   @default("")
+  shipping        String   @default("")
+  returns         String   @default("")
+  faqs            Json
+  objections      Json
+  salesArguments  Json
+  sku             String?
+  options         Json?
+  createdAt       DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model ProductVariant {
+  id          String @id @default(cuid())
+  workspaceId String
+  productId   String
+  name        String
+  sku         String
+  options     Json
+  priceDelta  Float  @default(0)
+  palette     Json
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model Warehouse {
+  id          String @id @default(cuid())
+  workspaceId String
+  name        String
+  city        String
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model InventoryRecord {
+  id               String   @id @default(cuid())
+  workspaceId      String
+  productId        String
+  variantId        String?
+  sku              String
+  warehouseId      String
+  available        Int      @default(0)
+  reserved         Int      @default(0)
+  lowStockThreshold Int     @default(5)
+  updatedAt        DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model Order {
+  id              String   @id @default(cuid())
+  workspaceId     String
+  customerId      String
+  subtotal        Float
+  discount        Float    @default(0)
+  shipping        Float    @default(0)
+  total           Float
+  status          String   @default("draft")
+  paymentMethod   String?
+  shippingAddress String?
+  channel         String   @default("direct")
+  date            DateTime @default(now())
+
+  workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  items     OrderItem[]
+
+  @@index([workspaceId])
+}
+
+model OrderItem {
+  id        String @id @default(cuid())
+  orderId   String
+  productId String
+  variantId String?
+  qty       Int
+  price     Float
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+}
+
+// ─── People & conversations ──────────────────────────────────────────────────
+
+model Customer {
+  id                String   @id @default(cuid())
+  workspaceId       String
+  name              String
+  phone             String?
+  email             String?
+  avatarColor       String   @default("#8b5cf6")
+  socials           Json
+  productsDiscussed Json
+  productsViewed    Json
+  leadScore         Int      @default(0)
+  stage             String   @default("new")
+  intent            String   @default("medium")
+  purchaseHistory   Json
+  tags              Json
+  notes             String   @default("")
+  company           String?
+  location          String?
+  lastActive        DateTime @default(now())
+  source            String   @default("direct")
+  assigneeId        String?
+  assignedBy        String?
+  assignedAt        DateTime?
+  createdAt         DateTime @default(now())
+
+  workspace    Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  timeline     TimelineEvent[]
+  conversations Conversation[]
+
+  @@index([workspaceId])
+}
+
+model TimelineEvent {
+  id          String   @id @default(cuid())
+  workspaceId String
+  customerId  String
+  kind        String
+  text        String
+  at          DateTime @default(now())
+  channel     String?
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+}
+
+model Conversation {
+  id          String   @id @default(cuid())
+  workspaceId String
+  customerId  String
+  channel     String
+  accountId   String?
+  status      String   @default("new")
+  unread      Int      @default(0)
+  aiHandled   Boolean  @default(false)
+  lastTime    DateTime @default(now())
+  assigneeId  String?
+  assignedBy  String?
+  assignedAt  DateTime?
+
+  workspace   Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  customer    Customer   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  messages    Message[]
+
+  @@index([workspaceId])
+}
+
+model Message {
+  id            String   @id @default(cuid())
+  conversationId String
+  sender        String // customer | ai | owner
+  text          String
+  time          DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId])
+}
+
+model CommentItem {
+  id             String   @id @default(cuid())
+  workspaceId    String
+  customerName   String
+  platform       String
+  postId         String
+  text           String
+  time           DateTime @default(now())
+  sentiment      String   @default("neutral")
+  intent         String   @default("product question")
+  intentScore    Int      @default(50)
+  suggestedReply String   @default("")
+  status         String   @default("pending")
+  avatarColor    String   @default("#8b5cf6")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+// ─── Content, media & AI assets ──────────────────────────────────────────────
+
+model ContentItem {
+  id              String    @id @default(cuid())
+  workspaceId     String
+  title           String
+  productId       String?
+  objective       String    @default("")
+  platform        String
+  accountId       String?
+  format          String
+  audience        String    @default("")
+  tone            String    @default("")
+  offer           String?
+  idea            String    @default("")
+  caption         String    @default("")
+  headline        String    @default("")
+  cta             String    @default("")
+  hashtags        Json
+  recommendedTime String    @default("")
+  status          String    @default("draft")
+  scheduledAt     DateTime?
+  publishedAt     DateTime?
+  imageId         String?
+  createdAt       DateTime  @default(now())
+  engagement      Json?
+  payload         Json? // destination-agnostic extras (carouselImages ids, per-platform notes)
+  createdBy       String    @default("owner")
+  assigneeId      String?
+  assignedBy      String?
+  assignedAt      DateTime?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  destinations ContentDestination[]
+
+  @@index([workspaceId])
+}
+
+model GeneratedImage {
+  id          String   @id @default(cuid())
+  workspaceId String
+  prompt      String
+  productId   String?
+  style       String   @default("")
+  palette     Json
+  motif       String   @default("✦")
+  aspect      String   @default("1:1")
+  withLogo    Boolean  @default(false)
+  overlayText String?
+  createdAt   DateTime @default(now())
+  usedIn      String?
+  externalUrl String?
+  dataUrl     String?  // real generated image (data: URI) when AI generation succeeded
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model MediaAsset {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String
+  kind        String   @default("image")
+  folderId    String?
+  tags        Json
+  palette     Json
+  motif       String   @default("✦")
+  aspect      String   @default("1:1")
+  sizeKb      Int      @default(120)
+  productId   String?
+  createdAt   DateTime @default(now())
+  usedIn      Json?
+  url         String?  // public storage URL for real uploaded assets (S3/local)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model MediaFolder {
+  id          String @id @default(cuid())
+  workspaceId String
+  name        String
+  color       String @default("#8b5cf6")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+// ─── Ads ─────────────────────────────────────────────────────────────────────
+
+model AdCampaign {
+  id           String   @id @default(cuid())
+  workspaceId  String
+  name         String
+  platform     String
+  objective    String
+  status       String   @default("draft") // draft | pending_approval | active | paused | completed
+  audience     Json
+  dailyBudget  Float    @default(0)
+  spend        Float    @default(0)
+  impressions  Int      @default(0)
+  reach        Int      @default(0)
+  clicks       Int      @default(0)
+  leads        Int      @default(0)
+  purchases    Int      @default(0)
+  revenue      Float    @default(0)
+  startDate    DateTime?
+  structure    Json
+  createdBy    String   @default("owner")
+  createdAt    DateTime @default(now())
+  assigneeId   String?
+  assignedBy   String?
+  assignedAt   DateTime?
+
+  workspace Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  adSets    AdSet[]
+  creatives AdCreative[]
+
+  @@index([workspaceId])
+}
+
+model AdSet {
+  id          String @id @default(cuid())
+  workspaceId String
+  campaignId  String
+  name        String
+  audience    String @default("")
+  dailyBudget Float  @default(0)
+  ads         Int    @default(1)
+
+  campaign AdCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId])
+}
+
+model AdCreative {
+  id          String @id @default(cuid())
+  workspaceId String
+  campaignId  String
+  name        String
+  imageId     String?
+  palette     Json
+  motif       String @default("✦")
+  headline    String
+  primaryText String @default("")
+  cta         String @default("Shop now")
+  audience    String @default("")
+  variant     String @default("A")
+  metrics     Json
+
+  campaign AdCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId])
+}
+
+// ─── Automations ─────────────────────────────────────────────────────────────
+
+model FollowUpSequence {
+  id            String  @id @default(cuid())
+  workspaceId   String
+  name          String
+  trigger       String
+  delayHours    Int     @default(24)
+  message       String  @default("")
+  conditions    Json
+  maxFollowUps  Int     @default(3)
+  stopConditions Json
+  active        Boolean @default(true)
+  channel       String  @default("whatsapp")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model FollowUpEnrollment {
+  id           String   @id @default(cuid())
+  workspaceId  String
+  sequenceId   String
+  customerId   String
+  step         Int      @default(0)
+  nextActionAt DateTime @default(now())
+  status       String   @default("waiting")
+  createdAt    DateTime @default(now())
+  lastStepAt   DateTime?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+// ─── AI layer ────────────────────────────────────────────────────────────────
+
+model Approval {
+  id             String   @id @default(cuid())
+  workspaceId    String
+  type           String
+  action         String
+  reasoning      String
+  target         String
+  preview        String
+  expectedResult String
+  status         String   @default("pending") // pending | approved | rejected
+  createdAt      DateTime @default(now())
+  payload        Json? // side-effect inputs: count, productIds, campaignId…
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model AiTask {
+  id          String   @id @default(cuid())
+  workspaceId String
+  command     String
+  steps       Json
+  status      String   @default("planning")
+  progress    Int      @default(0)
+  createdAt   DateTime @default(now())
+  result      String?
+  error       String?
+  approvalId  String?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model AiActivity {
+  id          String   @id @default(cuid())
+  workspaceId String
+  time        DateTime @default(now())
+  kind        String   @default("system")
+  text        String
+  account     String?
+  resource    String?
+  result      String?
+  view        String?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model Insight {
+  id        String   @id @default(cuid())
+  workspaceId String
+  type      String   @default("recommendation")
+  title     String
+  detail    String   @default("")
+  action    String   @default("")
+  createdAt DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model MetricDay {
+  id             String @id @default(cuid())
+  workspaceId    String
+  date           String // YYYY-MM-DD
+  followers      Int    @default(0)
+  reach          Int    @default(0)
+  engagement     Int    @default(0)
+  comments       Int    @default(0)
+  messages       Int    @default(0)
+  leads          Int    @default(0)
+  qualifiedLeads Int    @default(0)
+  orders         Int    @default(0)
+  revenue        Float  @default(0)
+  adSpend        Float  @default(0)
+  platformMetrics Json? // live API-pulled per-platform insights { [platform]: {...} } — never fabricated in sandbox
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, date])
+  @@index([workspaceId])
+}
+
+model Notification {
+  id          String   @id @default(cuid())
+  workspaceId String
+  kind        String
+  title       String
+  body        String   @default("")
+  at          DateTime @default(now())
+  read        Boolean  @default(false)
+  view        String?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model WeeklyPlan {
+  id          String   @id @default(cuid())
+  workspaceId String
+  title       String
+  days        Json
+  createdAt   DateTime @default(now())
+  status      String   @default("draft")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+// ─── Production infrastructure: durable jobs ─────────────────────────────────
+
+model Job {
+  id          String    @id @default(cuid())
+  workspaceId String?
+  type        String
+  payload     Json
+  status      String    @default("queued") // queued | running | succeeded | failed | dead | cancelled
+  priority    Int       @default(0) // higher runs first
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(5)
+  dedupeKey   String?   @unique // queued/running jobs with the same key collapse into one
+  runAt       DateTime  @default(now())
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  lastError   Json?
+  result      Json?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([status, runAt])
+  @@index([type, status])
+}
+
+// ─── Production infrastructure: platform approval readiness ──────────────────
+// One row per (workspace, platform, approval item): tracks app review,
+// business verification, developer tier gates and account requirements.
+
+model PlatformApproval {
+  id          String   @id @default(cuid())
+  workspaceId String
+  platform    String
+  item        String // e.g. 'pages_manage_posts', 'instagram_content_publish'
+  kind        String   @default("app_review") // app_review | business_verification | account_requirement | developer_tier
+  status      String   @default("not_started") // not_started | submitted | approved | blocked
+  notes       String?
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+  createdAt   DateTime @default(now())
+
+  @@unique([workspaceId, platform, item])
+  @@index([workspaceId, platform])
+}

@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      # production-database parity: PostgreSQL available for migration checks
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: sellora
+          POSTGRES_PASSWORD: sellora
+          POSTGRES_DB: sellora_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: file:./db/ci.db
+      POSTGRES_URL: postgresql://sellora:sellora@localhost:5432/sellora_ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Prisma schema valid for BOTH providers
+        run: |
+          bunx prisma validate
+          bunx prisma generate
+          cp prisma/schema.prisma /tmp/schema.sqlite.bak
+          sed -i 's/provider = "sqlite"/provider = "postgresql"/' prisma/schema.prisma
+          bunx prisma validate
+          cp /tmp/schema.sqlite.bak prisma/schema.prisma
+
+      - name: Database push + seed (SQLite)
+        run: |
+          bunx prisma db push --skip-generate
+          bun prisma/seed/run.ts
+
+      - name: Start dev server
+        run: |
+          bun run dev &
+          for i in $(seq 1 60); do
+            sleep 2
+            if curl -sf http://localhost:3000/api/health > /dev/null; then echo "server up"; break; fi
+          done
+          curl -sf http://localhost:3000/api/health | head -c 400
+
+      - name: Six-platform pipeline integration test
+        run: bash scripts/test-social-pipeline.sh
+
+      - name: Jobs queue integration test (retries, backoff, dedup, DLQ)
+        run: bash scripts/test-jobs.sh
+
+      - name: Entitlements enforcement test
+        run: bash scripts/test-entitlements.sh
+
+      - name: Metrics endpoint smoke test
+        run: curl -sf http://localhost:3000/api/metrics | grep -E "sellora_jobs|sellora_accounts"
+
+      - name: Production build (blocks on type errors)
+        run: bun run build
+
+  migration-roundtrip:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: sellora
+          POSTGRES_PASSWORD: sellora
+          POSTGRES_DB: sellora_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: file:./db/ci-migration.db
+      PG_URL: postgresql://sellora:sellora@localhost:5432/sellora_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Export SQLite, import into PostgreSQL 16, cross-provider verify
+        run: |
+          bunx prisma db push --skip-generate
+          bun prisma/seed/run.ts
+          bun scripts/migrate-to-postgres/export.ts --out /tmp/ci-export
+          sed -i 's/provider = "sqlite"/provider = "postgresql"/' prisma/schema.prisma
+          DATABASE_URL="$PG_URL" bunx prisma db push --skip-generate
+          sed -i 's/provider = "postgresql"/provider = "sqlite"/' prisma/schema.prisma
+          bunx prisma generate
+          DATABASE_URL="$PG_URL" bun scripts/migrate-to-postgres/import.ts --dir /tmp/ci-export
+          bun scripts/migrate-to-postgres/verify.ts --source "file:./db/ci-migration.db" --target "$PG_URL"
+      - name: SQLite→SQLite regression (local round-trip)
+        run: |
+          rm -f /tmp/ci-target.db
+          DATABASE_URL="file:/tmp/ci-target.db" bunx prisma db push --skip-generate
+          DATABASE_URL="file:/tmp/ci-target.db" bun scripts/migrate-to-postgres/import.ts --dir /tmp/ci-export
+          bun scripts/migrate-to-postgres/verify.ts --source "file:./db/ci-migration.db" --target "file:/tmp/ci-target.db"
+
+  backup-validation:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: file:./db/ci-backup.db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Backup + restore validation
+        run: |
+          bunx prisma db push --skip-generate
+          bun prisma/seed/run.ts
+          bash scripts/backup-db.sh /tmp/ci-backups
+          bash scripts/backup-db.sh restore "$(ls -t /tmp/ci-backups/*.db.gz | head -1)" /tmp/ci-restored.db
